@@ -1,0 +1,41 @@
+
+name: GEM DUB AI Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'gem-dub-ai-elevenlabs-connected-step3.zip'
+      - '.github/workflows/android-build.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract Android project
+        run: unzip -q gem-dub-ai-elevenlabs-connected-step3.zip
+
+      - name: Build APK
+        working-directory: gem-dub-ai
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GEM-DUB-AI-APK
+          path: gem-dub-ai/app/build/outputs/apk/debug/app-debug.apk
