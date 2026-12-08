@@ -78,13 +78,13 @@ async def save_upload(video):
     return path
 
 
-@app.get("/")
+@app.get("/health")
 def home():
     return FileResponse(
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"),
         media_type="text/html"
     )
-    }
+    
 
 
 @app.get("/health")
