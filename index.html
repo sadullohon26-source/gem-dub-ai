@@ -1,0 +1,66 @@
+
+<!DOCTYPE html>
+<html lang="tg">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GEM DUB AI</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1020;color:#fff;font-family:Arial,sans-serif}
+main{max-width:720px;margin:35px auto;padding:22px}
+header{text-align:center;margin-bottom:30px}
+.logo{font-size:34px;font-weight:800;color:#65e6cf}
+header p{color:#aab4ca}
+.panel{background:#151e32;padding:22px;border-radius:18px;border:1px solid #293650}
+label{display:block;margin:18px 0 9px;font-weight:bold}
+input,select,button{width:100%;padding:14px;border-radius:10px;border:1px solid #394966;background:#0c1426;color:white;font-size:16px}
+input[type=file]{padding:12px}
+.languages{display:flex;gap:10px;flex-wrap:wrap}
+.languages label{background:#202d46;padding:12px;border-radius:10px;margin:0}
+.languages input{width:auto}
+button{margin-top:22px;background:#20b99e;border:0;color:#061a19;font-weight:bold}
+.note{color:#aab4ca;font-size:13px;line-height:1.6}
+#status{margin-top:18px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="logo">GEM DUB AI</div>
+<p>Дубляжи бо зеҳни сунъӣ</p>
+</header>
+<section class="panel">
+<label>Видеоро интихоб кунед</label>
+<input id="video" type="file" accept="video/*">
+
+<label>Забони дубляж</label>
+<div class="languages">
+<label><input type="checkbox" value="tajik" checked> Тоҷикӣ</label>
+<label><input type="checkbox" value="persian"> Форсӣ</label>
+<label><input type="checkbox" value="russian"> Русӣ</label>
+</div>
+
+<label>Усули дубляж</label>
+<select id="mode">
+<option value="dubbing">Дубляжи пурра</option>
+<option value="voiceover">Овозгузорӣ</option>
+</select>
+
+<button id="start">Оғози дубляж</button>
+<div id="status"></div>
+<p class="note">Файлҳои натиҷа пас аз анҷоми кор пешниҳод мешаванд.</p>
+</section>
+</main>
+<script>
+document.getElementById('start').onclick=()=>{
+ const file=document.getElementById('video').files[0];
+ const langs=[...document.querySelectorAll('.languages input:checked')].map(x=>x.value);
+ const status=document.getElementById('status');
+ if(!file){status.textContent='Лутфан видеоро интихоб кунед.';return;}
+ if(!langs.length||langs.length>2){status.textContent='Як ё ду забонро интихоб кунед.';return;}
+ status.textContent='Интерфейс омода аст. Пайвасти API ҳанӯз анҷом дода нашудааст.';
+};
+</script>
+</body>
+</html>
