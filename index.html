@@ -32,9 +32,9 @@ button:disabled{opacity:.5}
 <div id="loginBox">
 <h3>Воридшавӣ</h3>
 <label>Email</label>
-<input id="email" type="email" placeholder="Email">
+<input id="email" type="email" placeholder="Email" autocomplete="email">
 <label>Парол</label>
-<input id="password" type="password" placeholder="Парол">
+<input id="password" type="password" placeholder="Парол" autocomplete="current-password">
 <button id="loginBtn" onclick="login()">Ворид шудан</button>
 <button class="secondary" onclick="showSignup()">Сабти ном</button>
 </div>
@@ -42,10 +42,10 @@ button:disabled{opacity:.5}
 <div id="signupBox" class="hidden">
 <h3>Сабти номи нав</h3>
 <label>Email</label>
-<input id="newEmail" type="email" placeholder="Email">
+<input id="newEmail" type="email" placeholder="Email" autocomplete="email">
 <label>Парол</label>
-<input id="newPassword" type="password" placeholder="Ҳадди ақал 6 аломат">
-<button onclick="signup()">Сабти ном</button>
+<input id="newPassword" type="password" placeholder="Ҳадди ақал 8 аломат" autocomplete="new-password">
+<button id="signupBtn" onclick="signup()">Сабти ном</button>
 <button class="secondary" onclick="showLogin()">Бозгашт</button>
 </div>
 </section>
@@ -58,7 +58,7 @@ button:disabled{opacity:.5}
 </div>
 
 <label>Видеоро интихоб кунед</label>
-<input id="video" type="file" accept="video/*">
+<input id="video" type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/x-msvideo,video/webm">
 
 <label>Забони аслӣ</label>
 <select id="sourceLanguage">
@@ -66,6 +66,7 @@ button:disabled{opacity:.5}
 <option value="en">Англисӣ</option>
 <option value="ru">Русӣ</option>
 <option value="fa">Форсӣ</option>
+<option value="auto">Муайянкунии худкор</option>
 </select>
 
 <label>Забони дубляж</label>
@@ -88,6 +89,7 @@ const API = "";
 let token = sessionStorage.getItem("gemdub_token");
 let currentJob = null;
 let currentLanguages = [];
+let pollTimer = null;
 
 function message(text){
  const box=document.getElementById("message");
@@ -110,21 +112,36 @@ function showLogin(){
 function headers(){
  return {"Authorization":"Bearer "+token};
 }
+async function readJson(response){
+ let data={};
+ try{data=await response.json();}catch(e){}
+ if(!response.ok){
+  const detail=data.detail||data.message||"Хатои сервер";
+  throw new Error(typeof detail==="string"?detail:JSON.stringify(detail));
+ }
+ return data;
+}
 async function signup(){
  hideMessage();
  const email=document.getElementById("newEmail").value.trim();
  const password=document.getElementById("newPassword").value;
- if(!email||password.length<6){message("Email ва пароли дурустро ворид кунед.");return;}
+ if(!email||password.length<8){
+  message("Email ва парол (ҳадди ақал 8 аломат) ворид кунед.");
+  return;
+ }
+ const btn=document.getElementById("signupBtn");
+ btn.disabled=true;
  try{
-  const r=await fetch(API+"/api/signup",{
-   method:"POST",headers:{"Content-Type":"application/json"},
+  const r=await fetch(API+"/api/auth/signup",{
+   method:"POST",
+   headers:{"Content-Type":"application/json"},
    body:JSON.stringify({email,password})
   });
-  const d=await r.json();
-  if(!r.ok)throw new Error(d.detail||"Хатои сабти ном");
-  message("Сабти ном анҷом ёфт. Агар тасдиқи Email талаб шавад, почтаи худро санҷед.");
+  const d=await readJson(r);
+  message(d.message||"Сабти ном анҷом ёфт. Почтаи электрониро санҷед.");
   showLogin();
  }catch(e){message(e.message);}
+ finally{btn.disabled=false;}
 }
 async function login(){
  hideMessage();
@@ -134,14 +151,14 @@ async function login(){
  const btn=document.getElementById("loginBtn");
  btn.disabled=true;
  try{
-  const r=await fetch(API+"/api/login",{
-   method:"POST",headers:{"Content-Type":"application/json"},
+  const r=await fetch(API+"/api/auth/login",{
+   method:"POST",
+   headers:{"Content-Type":"application/json"},
    body:JSON.stringify({email,password})
   });
-  const d=await r.json();
-  if(!r.ok)throw new Error(d.detail||"Воридшавӣ нашуд");
+  const d=await readJson(r);
+  if(!d.access_token)throw new Error("Токени воридшавӣ гирифта нашуд. Email-ро тасдиқ кунед.");
   token=d.access_token;
-  if(!token)throw new Error("Токени воридшавӣ гирифта нашуд.");
   sessionStorage.setItem("gemdub_token",token);
   await openApp();
  }catch(e){message(e.message);}
@@ -155,14 +172,19 @@ async function openApp(){
 async function loadAccount(){
  try{
   const r=await fetch(API+"/api/account",{headers:headers()});
-  const d=await r.json();
-  if(r.status===401){logout();message("Муҳлати воридшавӣ тамом шуд. Аз нав ворид шавед.");return;}
-  if(!r.ok)throw new Error(d.detail||"Ҳисоб дастрас нест");
+  if(r.status===401){
+   logout();
+   message("Муҳлати воридшавӣ тамом шуд. Аз нав ворид шавед.");
+   return;
+  }
+  const d=await readJson(r);
   document.getElementById("balance").textContent=d.balance??0;
  }catch(e){message(e.message);}
 }
 function logout(){
- token=null;sessionStorage.removeItem("gemdub_token");
+ if(pollTimer)clearTimeout(pollTimer);
+ token=null;
+ sessionStorage.removeItem("gemdub_token");
  document.getElementById("app").classList.add("hidden");
  document.getElementById("auth").classList.remove("hidden");
  showLogin();
@@ -173,11 +195,14 @@ async function startDubbing(){
  const langs=[...document.querySelectorAll('input[name="lang"]:checked')].map(x=>x.value);
  if(!file){message("Аввал видеоро интихоб кунед.");return;}
  if(langs.length<1||langs.length>2){message("Як ё ду забони дубляжро интихоб кунед.");return;}
+ if(file.size>200*1024*1024){message("Ҳаҷми видео набояд аз 200 MB зиёд бошад.");return;}
+
  const form=new FormData();
- form.append("file",file);
+ form.append("video",file);
  form.append("source_language",document.getElementById("sourceLanguage").value);
- langs.forEach(x=>form.append("target_languages",x));
- form.append("voice_mode","single");
+ form.append("languages",langs.join(","));
+ form.append("voice_mode","multi");
+
  const btn=document.getElementById("startBtn");
  btn.disabled=true;
  document.getElementById("downloadBtn").classList.add("hidden");
@@ -185,12 +210,14 @@ async function startDubbing(){
  box.classList.remove("hidden");
  box.textContent="Дархост фиристода мешавад...";
  try{
-  const r=await fetch(API+"/api/dubbing/create",{method:"POST",headers:headers(),body:form});
-  const d=await r.json();
+  const r=await fetch(API+"/api/v1/dubbing/create",{
+   method:"POST",headers:headers(),body:form
+  });
   if(r.status===401){logout();throw new Error("Аз нав ворид шавед.");}
-  if(!r.ok)throw new Error(d.detail||"Дубляж оғоз нашуд");
+  const d=await readJson(r);
   currentJob=d.project_id;
   currentLanguages=langs;
+  if(!currentJob)throw new Error("ID-и лоиҳа аз сервер гирифта нашуд.");
   box.textContent="Дубляж оғоз шуд. Лутфан интизор шавед...";
   await pollStatus();
  }catch(e){box.textContent=e.message;}
@@ -199,15 +226,26 @@ async function startDubbing(){
 async function pollStatus(){
  const box=document.getElementById("jobStatus");
  for(let i=0;i<120;i++){
-  await new Promise(resolve=>setTimeout(resolve,10000));
+  await new Promise(resolve=>{pollTimer=setTimeout(resolve,10000);});
   try{
-   const r=await fetch(API+"/api/dubbing/status/"+encodeURIComponent(currentJob),{headers:headers()});
-   const d=await r.json();
+   const r=await fetch(API+"/api/v1/dubbing/status/"+encodeURIComponent(currentJob),{
+    headers:headers()
+   });
    if(r.status===401){logout();throw new Error("Аз нав ворид шавед.");}
-   if(!r.ok)throw new Error(d.detail||"Санҷиши ҳолат ноком шуд");
-   box.textContent="Ҳолат: "+(d.status||d.project_status||"Дар ҳоли кор")+"\n"+JSON.stringify(d.languages||{});
-   if(d.status==="failed"||d.status==="refunded")throw new Error(d.detail||"Дубляж ноком шуд. Кредит баргардонида шуд.");
-   if(d.status==="completed"){
+   const d=await readJson(r);
+   const langs=Array.isArray(d.languages)?d.languages:[];
+   const failed=d.project_status==="failed"||
+    d.status==="failed"||d.status==="refunded"||
+    langs.some(x=>x.status==="failed"||x.status==="error");
+   const expected=currentLanguages.map(x=>({tg:"tg",fa:"fa",ru:"ru"}[x]));
+   const actual=langs.map(x=>x.language);
+   const allLanguagesReady=expected.every(code=>actual.includes(code));
+   const allCompleted=allLanguagesReady&&
+    langs.filter(x=>expected.includes(x.language)).every(x=>x.status==="completed");
+   box.textContent="Ҳолати лоиҳа: "+(d.project_status||"дар ҳоли кор")+
+    "\nЗабонҳо:\n"+langs.map(x=>(x.language||"—")+": "+(x.status||"—")).join("\n");
+   if(failed)throw new Error("Дубляж ноком шуд. Ҳолати кредитро дар ҳамён санҷед.");
+   if(d.status==="completed"||(d.project_status==="ready"&&allCompleted)){
     box.textContent="Дубляж анҷом ёфт. Акнун видеоҳоро зеркашӣ кунед.";
     document.getElementById("downloadBtn").classList.remove("hidden");
     await loadAccount();
@@ -215,18 +253,19 @@ async function pollStatus(){
    }
   }catch(e){box.textContent=e.message;return;}
  }
- box.textContent="Санҷиш қатъ шуд. Баъдтар ҳолатро аз нав санҷед.";
+ box.textContent="Санҷиш пас аз 20 дақиқа қатъ шуд. Баъдтар саҳифаро боз кунед ва ҳолатро санҷед.";
 }
 async function downloadResult(){
  const file=document.getElementById("video").files[0];
- if(!file){message("Файли аслии видео лозим аст.");return;}
+ if(!file){message("Барои сохтани видео файли аслиро аз нав интихоб кунед.");return;}
+ if(!currentJob||!currentLanguages.length){message("Лоиҳаи дубляж ёфт нашуд.");return;}
  const form=new FormData();
- form.append("file",file);
- currentLanguages.forEach(x=>form.append("target_languages",x));
+ form.append("video",file);
+ form.append("languages",currentLanguages.join(","));
  const btn=document.getElementById("downloadBtn");
  btn.disabled=true;
  try{
-  const r=await fetch(API+"/api/dubbing/render/"+encodeURIComponent(currentJob),{
+  const r=await fetch(API+"/api/v1/dubbing/render/"+encodeURIComponent(currentJob),{
    method:"POST",headers:headers(),body:form
   });
   if(!r.ok){
@@ -236,13 +275,16 @@ async function downloadResult(){
   const blob=await r.blob();
   const url=URL.createObjectURL(blob);
   const a=document.createElement("a");
-  a.href=url;a.download="GEM_DUB_AI_"+currentJob+".zip";
-  document.body.appendChild(a);a.click();a.remove();
-  URL.revokeObjectURL(url);
+  a.href=url;
+  a.download="GEM_DUB_AI_"+currentJob+".zip";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
  }catch(e){message(e.message);}
  finally{btn.disabled=false;}
 }
-if(token){openApp();}
+if(token)openApp();
 </script>
 </body>
 </html>
