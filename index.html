@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="tg">
 <head>
@@ -58,30 +59,120 @@ function show(message){
   statusBox.textContent = message;
 }
 
+// Хондани дурусти хатогиҳои сервер
+function extractMessage(value){
+  if(value == null) return "";
+
+  if(typeof value === "string") return value;
+
+  if(typeof value === "number" || typeof value === "boolean"){
+    return String(value);
+  }
+
+  if(Array.isArray(value)){
+    return value.map(extractMessage).filter(Boolean).join("\n");
+  }
+
+  if(typeof value === "object"){
+    const fields = [
+      "message", "detail", "error", "description",
+      "msg", "reason"
+    ];
+
+    for(const field of fields){
+      if(value[field] != null){
+        const result = extractMessage(value[field]);
+        if(result) return result;
+      }
+    }
+
+    try{
+      return JSON.stringify(value);
+    }catch{
+      return "Хатои номаълум";
+    }
+  }
+
+  return String(value);
+}
+
+function friendlyError(message){
+  const msg = String(message || "");
+  const lower = msg.toLowerCase();
+
+  if(
+    lower.includes("quota_exceeded") ||
+    lower.includes("insufficient_quota") ||
+    lower.includes("not enough credits") ||
+    lower.includes("insufficient credits") ||
+    lower.includes("quota exceeded") ||
+    lower.includes("credit balance")
+  ){
+    return "Кредитҳои ElevenLabs кофӣ нестанд.\nЛутфан кредитҳоро пур кунед ва дубора кӯшиш намоед.\n\nТафсилот: " + msg;
+  }
+
+  if(
+    lower.includes("401") ||
+    lower.includes("unauthorized") ||
+    lower.includes("invalid api key")
+  ){
+    return "Хатои калиди API ё иҷозати ElevenLabs.\nКалиди API ва иҷозатҳои онро дар Render санҷед.\n\nТафсилот: " + msg;
+  }
+
+  if(
+    lower.includes("413") ||
+    lower.includes("too large") ||
+    lower.includes("file too large")
+  ){
+    return "Ҳаҷми видео аз ҳад зиёд аст.\nЛутфан видеои хурдтар интихоб кунед.\n\nТафсилот: " + msg;
+  }
+
+  if(
+    lower.includes("429") ||
+    lower.includes("rate limit")
+  ){
+    return "Дархостҳо аз ҳад зиёд шуданд.\nКаме интизор шавед ва дубора кӯшиш кунед.\n\nТафсилот: " + msg;
+  }
+
+  return msg || "Хатои номаълум";
+}
+
 async function readError(response){
   const text = await response.text();
-  try {
+
+  let message = text;
+
+  try{
     const data = JSON.parse(text);
-    return data.detail || data.message || text;
-  } catch {
-    return text || "Хатои номаълум";
+    message = extractMessage(data);
+  }catch{
+    message = text;
   }
+
+  return friendlyError(
+    message || ("Хатои сервер. HTTP " + response.status)
+  );
 }
 
 async function startDubbing(){
   const file = document.getElementById("video").files[0];
-  const languages = [...document.querySelectorAll('input[name="lang"]:checked')]
-    .map(item => item.value);
+
+  const languages = [
+    ...document.querySelectorAll('input[name="lang"]:checked')
+  ].map(item => item.value);
+
   const source = document.getElementById("source").value;
 
   if(!file){
     show("Аввал видеоро интихоб кунед.");
     return;
   }
+
   if(file.size > 200 * 1024 * 1024){
     show("Ҳаҷми видео набояд аз 200 MB зиёд бошад.");
     return;
   }
+
   if(languages.length < 1 || languages.length > 2){
     show("Як ё ду забонро интихоб кунед.");
     return;
@@ -89,7 +180,7 @@ async function startDubbing(){
 
   startButton.disabled = true;
 
-  try {
+  try{
     show("Видео ба сервер фиристода мешавад...");
 
     const createData = new FormData();
@@ -98,17 +189,27 @@ async function startDubbing(){
     createData.append("source_language", source);
     createData.append("voice_mode", "multi");
 
-    const created = await fetch(API + "/api/v1/dubbing/create", {
-      method:"POST",
-      body:createData
-    });
+    const created = await fetch(
+      API + "/api/v1/dubbing/create",
+      {
+        method:"POST",
+        body:createData
+      }
+    );
 
-    if(!created.ok) throw new Error(await readError(created));
+    if(!created.ok){
+      throw new Error(await readError(created));
+    }
 
     const project = await created.json();
     const projectId = project.project_id;
 
-    if(!projectId) throw new Error("ID-и лоиҳа аз сервер гирифта нашуд.");
+    if(!projectId){
+      throw new Error(
+        friendlyError(extractMessage(project)) ||
+        "ID-и лоиҳа аз сервер гирифта нашуд."
+      );
+    }
 
     show("Лоиҳаи дубляж сохта шуд.\nКоркард оғоз ёфт...");
 
@@ -118,13 +219,32 @@ async function startDubbing(){
       await new Promise(resolve => setTimeout(resolve, 5000));
 
       const response = await fetch(
-        API + "/api/v1/dubbing/status/" + encodeURIComponent(projectId)
+        API + "/api/v1/dubbing/status/" +
+        encodeURIComponent(projectId)
       );
 
-      if(!response.ok) throw new Error(await readError(response));
+      if(!response.ok){
+        throw new Error(await readError(response));
+      }
 
       const data = await response.json();
-      const results = data.languages || [];
+
+      // Санҷидани хатои умумии лоиҳа
+      if(
+        data.project_status === "failed" ||
+        data.project_status === "error"
+      ){
+        throw new Error(
+          friendlyError(
+            extractMessage(data.error || data.detail || data.message) ||
+            "Коркарди дубляж ноком шуд."
+          )
+        );
+      }
+
+      const results = Array.isArray(data.languages)
+        ? data.languages
+        : [];
 
       const codes = {
         tajik:"tg",
@@ -133,16 +253,30 @@ async function startDubbing(){
       };
 
       const allDone = languages.every(name => {
-        const item = results.find(x => x.language === codes[name]);
+        const item = results.find(
+          x => x.language === codes[name]
+        );
+
         return item && item.status === "completed";
       });
 
-      const failed = results.find(x => x.status === "failed" || x.status === "error");
-      if(failed) throw new Error(failed.error || "Дубляж бо хато анҷом ёфт.");
+      const failed = results.find(
+        x => x.status === "failed" || x.status === "error"
+      );
+
+      if(failed){
+        throw new Error(
+          friendlyError(
+            extractMessage(failed.error || failed.message) ||
+            "Дубляж бо хато анҷом ёфт."
+          )
+        );
+      }
 
       show(
         "Дубляж дар ҳоли иҷро...\n" +
-        "Ҳолати сервер: " + (data.project_status || "processing") +
+        "Ҳолати сервер: " +
+        (data.project_status || "processing") +
         "\nЗабонҳои анҷомёфта: " +
         results.filter(x => x.status === "completed").length +
         " аз " + languages.length
@@ -155,7 +289,10 @@ async function startDubbing(){
     }
 
     if(!completed){
-      throw new Error("Вақти интизорӣ ба охир расид. Баъдтар ҳолати лоиҳаро санҷед.");
+      throw new Error(
+        "Вақти интизорӣ ба охир расид. " +
+        "Ҳолати лоиҳаро дар сервер санҷидан лозим аст."
+      );
     }
 
     show("Дубляж анҷом ёфт. Видеоҳо ҷамъ карда мешаванд...");
@@ -165,27 +302,65 @@ async function startDubbing(){
     renderData.append("languages", languages.join(","));
 
     const rendered = await fetch(
-      API + "/api/v1/dubbing/render/" + encodeURIComponent(projectId),
-      {method:"POST", body:renderData}
+      API + "/api/v1/dubbing/render/" +
+      encodeURIComponent(projectId),
+      {
+        method:"POST",
+        body:renderData
+      }
     );
 
-    if(!rendered.ok) throw new Error(await readError(rendered));
+    if(!rendered.ok){
+      throw new Error(await readError(rendered));
+    }
+
+    const contentType =
+      rendered.headers.get("content-type") || "";
+
+    if(
+      contentType.includes("application/json") ||
+      contentType.includes("text/")
+    ){
+      const text = await rendered.text();
+      let message = text;
+
+      try{
+        message = extractMessage(JSON.parse(text));
+      }catch{}
+
+      throw new Error(
+        friendlyError(message || "Файли натиҷа сохта нашуд.")
+      );
+    }
 
     const blob = await rendered.blob();
+
+    if(!blob.size){
+      throw new Error("Файли натиҷа холӣ аст.");
+    }
+
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
+
     link.href = url;
     link.download = "GEM_DUB_AI_results.zip";
+
     document.body.appendChild(link);
     link.click();
     link.remove();
+
     setTimeout(() => URL.revokeObjectURL(url), 60000);
 
     show("Тайёр! ZIP-и видеоҳои дубляжшуда зеркашӣ шуд.");
 
-  } catch(error) {
-    show("ХАТО:\n" + error.message);
-  } finally {
+  }catch(error){
+    const message = error.message || String(error);
+
+    show(
+      "ХАТО:\n" + friendlyError(message)
+    );
+
+  }finally{
     startButton.disabled = false;
   }
 }
