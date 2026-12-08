@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="tg">
 <head>
@@ -7,60 +6,189 @@
 <title>GEM DUB AI</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#0b1020;color:#fff;font-family:Arial,sans-serif}
-main{max-width:720px;margin:35px auto;padding:22px}
-header{text-align:center;margin-bottom:30px}
-.logo{font-size:34px;font-weight:800;color:#65e6cf}
-header p{color:#aab4ca}
-.panel{background:#151e32;padding:22px;border-radius:18px;border:1px solid #293650}
-label{display:block;margin:18px 0 9px;font-weight:bold}
-input,select,button{width:100%;padding:14px;border-radius:10px;border:1px solid #394966;background:#0c1426;color:white;font-size:16px}
-input[type=file]{padding:12px}
-.languages{display:flex;gap:10px;flex-wrap:wrap}
-.languages label{background:#202d46;padding:12px;border-radius:10px;margin:0}
-.languages input{width:auto}
-button{margin-top:22px;background:#20b99e;border:0;color:#061a19;font-weight:bold}
-.note{color:#aab4ca;font-size:13px;line-height:1.6}
-#status{margin-top:18px;white-space:pre-wrap}
+body{margin:0;padding:22px;background:#101827;color:#fff;font-family:Arial,sans-serif}
+main{max-width:560px;margin:35px auto;background:#1c293b;padding:25px;border-radius:18px}
+h1{text-align:center;color:#55d6be}
+p{color:#c5d0df;line-height:1.5}
+label{display:block;margin:18px 0 8px}
+input,select,button{width:100%;padding:14px;border:0;border-radius:9px;font-size:16px}
+input,select{background:#eef2f7;color:#172033}
+.lang{display:flex;gap:12px;align-items:center;margin:12px 0}
+.lang input{width:20px}
+button{margin-top:22px;background:#16b99b;color:#06251f;font-weight:bold}
+button:disabled{opacity:.5}
+#status{margin-top:20px;white-space:pre-wrap;overflow-wrap:anywhere;color:#70e4ca}
+small{color:#aab8c9}
 </style>
 </head>
 <body>
 <main>
-<header>
-<div class="logo">GEM DUB AI</div>
-<p>Дубляжи бо зеҳни сунъӣ</p>
-</header>
-<section class="panel">
+<h1>GEM DUB AI</h1>
+<p style="text-align:center">Дубляжи видео бо зеҳни сунъӣ</p>
+
 <label>Видеоро интихоб кунед</label>
 <input id="video" type="file" accept="video/*">
 
-<label>Забони дубляж</label>
-<div class="languages">
-<label><input type="checkbox" value="tajik" checked> Тоҷикӣ</label>
-<label><input type="checkbox" value="persian"> Форсӣ</label>
-<label><input type="checkbox" value="russian"> Русӣ</label>
-</div>
-
-<label>Усули дубляж</label>
-<select id="mode">
-<option value="dubbing">Дубляжи пурра</option>
-<option value="voiceover">Овозгузорӣ</option>
+<label>Забони аслӣ</label>
+<select id="source">
+<option value="auto">Муайянкунии худкор</option>
+<option value="tr" selected>Туркӣ</option>
+<option value="ru">Русӣ</option>
+<option value="en">Англисӣ</option>
+<option value="fa">Форсӣ</option>
 </select>
 
-<button id="start">Оғози дубляж</button>
+<label>Забони дубляж</label>
+<div class="lang"><input type="checkbox" name="lang" value="tajik" checked> Тоҷикӣ</div>
+<div class="lang"><input type="checkbox" name="lang" value="persian"> Форсӣ</div>
+<div class="lang"><input type="checkbox" name="lang" value="russian"> Русӣ</div>
+
+<small>Як ё ду забонро интихоб кунед. Барои ду забон ду видеои алоҳида сохта мешавад.</small>
+
+<button id="start" onclick="startDubbing()">Оғози дубляж</button>
 <div id="status"></div>
-<p class="note">Файлҳои натиҷа пас аз анҷоми кор пешниҳод мешаванд.</p>
-</section>
 </main>
+
 <script>
-document.getElementById('start').onclick=()=>{
- const file=document.getElementById('video').files[0];
- const langs=[...document.querySelectorAll('.languages input:checked')].map(x=>x.value);
- const status=document.getElementById('status');
- if(!file){status.textContent='Лутфан видеоро интихоб кунед.';return;}
- if(!langs.length||langs.length>2){status.textContent='Як ё ду забонро интихоб кунед.';return;}
- status.textContent='Интерфейс омода аст. Пайвасти API ҳанӯз анҷом дода нашудааст.';
-};
+const API = "https://gem-dub-ai.onrender.com";
+const statusBox = document.getElementById("status");
+const startButton = document.getElementById("start");
+
+function show(message){
+  statusBox.textContent = message;
+}
+
+async function readError(response){
+  const text = await response.text();
+  try {
+    const data = JSON.parse(text);
+    return data.detail || data.message || text;
+  } catch {
+    return text || "Хатои номаълум";
+  }
+}
+
+async function startDubbing(){
+  const file = document.getElementById("video").files[0];
+  const languages = [...document.querySelectorAll('input[name="lang"]:checked')]
+    .map(item => item.value);
+  const source = document.getElementById("source").value;
+
+  if(!file){
+    show("Аввал видеоро интихоб кунед.");
+    return;
+  }
+  if(file.size > 200 * 1024 * 1024){
+    show("Ҳаҷми видео набояд аз 200 MB зиёд бошад.");
+    return;
+  }
+  if(languages.length < 1 || languages.length > 2){
+    show("Як ё ду забонро интихоб кунед.");
+    return;
+  }
+
+  startButton.disabled = true;
+
+  try {
+    show("Видео ба сервер фиристода мешавад...");
+
+    const createData = new FormData();
+    createData.append("video", file);
+    createData.append("languages", languages.join(","));
+    createData.append("source_language", source);
+    createData.append("voice_mode", "multi");
+
+    const created = await fetch(API + "/api/v1/dubbing/create", {
+      method:"POST",
+      body:createData
+    });
+
+    if(!created.ok) throw new Error(await readError(created));
+
+    const project = await created.json();
+    const projectId = project.project_id;
+
+    if(!projectId) throw new Error("ID-и лоиҳа аз сервер гирифта нашуд.");
+
+    show("Лоиҳаи дубляж сохта шуд.\nКоркард оғоз ёфт...");
+
+    let completed = false;
+
+    for(let attempt = 0; attempt < 360; attempt++){
+      await new Promise(resolve => setTimeout(resolve, 5000));
+
+      const response = await fetch(
+        API + "/api/v1/dubbing/status/" + encodeURIComponent(projectId)
+      );
+
+      if(!response.ok) throw new Error(await readError(response));
+
+      const data = await response.json();
+      const results = data.languages || [];
+
+      const codes = {
+        tajik:"tg",
+        persian:"fa",
+        russian:"ru"
+      };
+
+      const allDone = languages.every(name => {
+        const item = results.find(x => x.language === codes[name]);
+        return item && item.status === "completed";
+      });
+
+      const failed = results.find(x => x.status === "failed" || x.status === "error");
+      if(failed) throw new Error(failed.error || "Дубляж бо хато анҷом ёфт.");
+
+      show(
+        "Дубляж дар ҳоли иҷро...\n" +
+        "Ҳолати сервер: " + (data.project_status || "processing") +
+        "\nЗабонҳои анҷомёфта: " +
+        results.filter(x => x.status === "completed").length +
+        " аз " + languages.length
+      );
+
+      if(allDone && data.project_status === "ready"){
+        completed = true;
+        break;
+      }
+    }
+
+    if(!completed){
+      throw new Error("Вақти интизорӣ ба охир расид. Баъдтар ҳолати лоиҳаро санҷед.");
+    }
+
+    show("Дубляж анҷом ёфт. Видеоҳо ҷамъ карда мешаванд...");
+
+    const renderData = new FormData();
+    renderData.append("video", file);
+    renderData.append("languages", languages.join(","));
+
+    const rendered = await fetch(
+      API + "/api/v1/dubbing/render/" + encodeURIComponent(projectId),
+      {method:"POST", body:renderData}
+    );
+
+    if(!rendered.ok) throw new Error(await readError(rendered));
+
+    const blob = await rendered.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "GEM_DUB_AI_results.zip";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+
+    show("Тайёр! ZIP-и видеоҳои дубляжшуда зеркашӣ шуд.");
+
+  } catch(error) {
+    show("ХАТО:\n" + error.message);
+  } finally {
+    startButton.disabled = false;
+  }
+}
 </script>
 </body>
 </html>
