@@ -5,13 +5,14 @@ import subprocess
 import zipfile
 import requests
 import imageio_ffmpeg
+import shutil
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-app = FastAPI(title="GEM DUB AI API", version="3.0.0")
+app = FastAPI(title="GEM DUB AI API", version="3.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -52,7 +53,10 @@ def check_response(response):
 
 async def save_upload(video):
     suffix = os.path.splitext(video.filename)[1].lower()
-    temp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+    temp = tempfile.NamedTemporaryFile(
+        delete=False,
+        suffix=suffix
+    )
     path = temp.name
     size = 0
 
@@ -61,37 +65,61 @@ async def save_upload(video):
             chunk = await video.read(1024 * 1024)
             if not chunk:
                 break
+
             size += len(chunk)
+
             if size > MAX_FILE_SIZE:
                 raise HTTPException(
                     status_code=413,
                     detail="Video exceeds 200 MB limit"
                 )
+
             temp.write(chunk)
+
     finally:
         temp.close()
 
     if size == 0:
         os.remove(path)
-        raise HTTPException(status_code=400, detail="Empty video")
+        raise HTTPException(
+            status_code=400,
+            detail="Empty video"
+        )
 
     return path
 
 
-@app.get("/health")
+# WEBSITE HOME PAGE
+@app.get("/")
 def home():
+    index_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "index.html"
+    )
+
+    if not os.path.isfile(index_path):
+        raise HTTPException(
+            status_code=404,
+            detail="index.html not found"
+        )
+
     return FileResponse(
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"),
+        index_path,
         media_type="text/html"
     )
-    
 
 
+# HEALTH CHECK
 @app.get("/health")
 def health():
-    return {"status": "healthy"}
+    return {
+        "app": "GEM DUB AI",
+        "status": "healthy",
+        "version": "3.1.0"
+    }
 
 
+# CREATE DUBBING PROJECT
 @app.post("/api/v1/dubbing/create")
 async def create_dubbing(
     video: UploadFile = File(...),
@@ -100,11 +128,18 @@ async def create_dubbing(
     voice_mode: str = Form("multi"),
 ):
     if not video.filename:
-        raise HTTPException(status_code=400, detail="Missing filename")
+        raise HTTPException(
+            status_code=400,
+            detail="Missing filename"
+        )
 
     allowed = (".mp4", ".mkv", ".mov", ".avi", ".webm")
+
     if not video.filename.lower().endswith(allowed):
-        raise HTTPException(status_code=400, detail="Unsupported video")
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported video"
+        )
 
     selected = [
         item.strip().lower()
@@ -113,20 +148,34 @@ async def create_dubbing(
     ]
 
     if not 1 <= len(selected) <= 2:
-        raise HTTPException(status_code=400, detail="Select one or two languages")
+        raise HTTPException(
+            status_code=400,
+            detail="Select one or two languages"
+        )
 
     if len(set(selected)) != len(selected):
-        raise HTTPException(status_code=400, detail="Duplicate languages")
+        raise HTTPException(
+            status_code=400,
+            detail="Duplicate languages"
+        )
 
     if any(item not in SUPPORTED_LANGUAGES for item in selected):
-        raise HTTPException(status_code=400, detail="Unsupported language")
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported language"
+        )
 
     if voice_mode not in {"single", "multi"}:
-        raise HTTPException(status_code=400, detail="Invalid voice mode")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid voice mode"
+        )
 
-    if source_language != "auto":
-        if not source_language.strip():
-            raise HTTPException(status_code=400, detail="Invalid source language")
+    if source_language != "auto" and not source_language.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid source language"
+        )
 
     path = None
 
@@ -183,7 +232,15 @@ async def create_dubbing(
             )
 
             second_data = check_response(second_response)
-            language_ids[selected[1]] = second_data.get("language_id")
+            second_id = second_data.get("language_id")
+
+            if not second_id:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Second language ID missing"
+                )
+
+            language_ids[selected[1]] = second_id
 
         return {
             "app": "GEM DUB AI",
@@ -198,13 +255,19 @@ async def create_dubbing(
 
     except HTTPException:
         raise
+
     except requests.RequestException as error:
-        raise HTTPException(status_code=502, detail=str(error))
+        raise HTTPException(
+            status_code=502,
+            detail=str(error)
+        )
+
     finally:
         if path and os.path.exists(path):
             os.remove(path)
 
 
+# CHECK DUBBING STATUS
 @app.get("/api/v1/dubbing/status/{project_id}")
 def dubbing_status(project_id: str):
     headers = elevenlabs_headers()
@@ -242,6 +305,7 @@ def dubbing_status(project_id: str):
     }
 
 
+# RENDER DUBBED VIDEOS AND CREATE ZIP
 @app.post("/api/v1/dubbing/render/{project_id}")
 async def render_dubbing(
     project_id: str,
@@ -255,20 +319,33 @@ async def render_dubbing(
     ]
 
     if not 1 <= len(selected) <= 2:
-        raise HTTPException(status_code=400, detail="Select one or two languages")
+        raise HTTPException(
+            status_code=400,
+            detail="Select one or two languages"
+        )
 
     if len(set(selected)) != len(selected):
-        raise HTTPException(status_code=400, detail="Duplicate languages")
+        raise HTTPException(
+            status_code=400,
+            detail="Duplicate languages"
+        )
 
     if any(item not in SUPPORTED_LANGUAGES for item in selected):
-        raise HTTPException(status_code=400, detail="Unsupported language")
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported language"
+        )
 
     if not video.filename:
-        raise HTTPException(status_code=400, detail="Missing filename")
+        raise HTTPException(
+            status_code=400,
+            detail="Missing filename"
+        )
 
     headers = elevenlabs_headers()
     video_path = None
     zip_path = None
+    output_dir = None
 
     try:
         project_response = requests.get(
@@ -276,6 +353,7 @@ async def render_dubbing(
             headers=headers,
             timeout=60
         )
+
         project = check_response(project_response)
 
         if project.get("status") != "ready":
@@ -294,6 +372,7 @@ async def render_dubbing(
             )
 
             language_data = check_response(language_response)
+
             language_map[language_data.get("target_language")] = (
                 language_id,
                 language_data
@@ -334,7 +413,10 @@ async def render_dubbing(
                     detail=f"Dubbed audio unavailable: {selected_language}"
                 )
 
-            audio_response = requests.get(audio_url, timeout=300)
+            audio_response = requests.get(
+                audio_url,
+                timeout=300
+            )
 
             if not audio_response.ok:
                 raise HTTPException(
@@ -387,12 +469,20 @@ async def render_dubbing(
             delete=False,
             suffix=".zip"
         )
+
         zip_path = zip_file.name
         zip_file.close()
 
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(
+            zip_path,
+            "w",
+            zipfile.ZIP_DEFLATED
+        ) as archive:
             for output_path in output_files:
-                archive.write(output_path, os.path.basename(output_path))
+                archive.write(
+                    output_path,
+                    os.path.basename(output_path)
+                )
 
         return FileResponse(
             zip_path,
@@ -403,10 +493,22 @@ async def render_dubbing(
 
     except HTTPException:
         raise
+
     except requests.RequestException as error:
-        raise HTTPException(status_code=502, detail=str(error))
+        raise HTTPException(
+            status_code=502,
+            detail=str(error)
+        )
+
     except subprocess.TimeoutExpired:
-        raise HTTPException(status_code=504, detail="Video rendering timed out")
+        raise HTTPException(
+            status_code=504,
+            detail="Video rendering timed out"
+        )
+
     finally:
         if video_path and os.path.exists(video_path):
             os.remove(video_path)
+
+        if output_dir and os.path.exists(output_dir):
+            shutil.rmtree(output_dir)
