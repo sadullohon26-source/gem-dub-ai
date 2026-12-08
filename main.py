@@ -80,10 +80,10 @@ async def save_upload(video):
 
 @app.get("/")
 def home():
-    return {
-        "app": "GEM DUB AI",
-        "status": "online",
-        "version": "3.0.0"
+    return FileResponse(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"),
+        media_type="text/html"
+    )
     }
 
 
