@@ -1,4 +1,3 @@
-
 import os
 import re
 import math
@@ -15,7 +14,7 @@ from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
-app = FastAPI(title="GEM DUB AI API", version="4.2.0")
+app = FastAPI(title="GEM DUB AI API", version="4.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -326,8 +325,23 @@ def video_duration(path):
 
 
 def parse_languages(value):
+    # The website sends short codes (tg/fa/ru), while the backend
+    # stores canonical language names (tajik/persian/russian).
+    aliases = {
+        "tg": "tajik",
+        "fa": "persian",
+        "ru": "russian",
+        "тоҷикӣ": "tajik",
+        "точики": "tajik",
+        "тоҷики": "tajik",
+        "форсӣ": "persian",
+        "форси": "persian",
+        "русӣ": "russian",
+        "руси": "russian",
+    }
+
     selected = [
-        part.strip().lower()
+        aliases.get(part.strip().lower(), part.strip().lower())
         for part in value.split(",")
         if part.strip()
     ]
@@ -376,7 +390,7 @@ def health():
     return {
         "app": "GEM DUB AI",
         "status": "healthy",
-        "version": "4.2.0"
+        "version": "4.3.0"
     }
 
 
