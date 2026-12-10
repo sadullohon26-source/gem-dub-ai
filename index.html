@@ -3,25 +3,32 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b1020">
 <title>GEM DUB AI</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;padding:18px;background:#0b1020;color:#fff;font-family:Arial,sans-serif}
-main{max-width:520px;margin:20px auto;background:#172338;padding:22px;border-radius:18px}
+body{margin:0;padding:16px;background:#0b1020;color:#fff;font-family:Arial,sans-serif}
+main{max-width:540px;margin:18px auto;background:#172338;padding:22px;border-radius:18px}
 h1{text-align:center;color:#55d6be;margin:8px 0}
+h3{margin:8px 0 14px}
 p{color:#bdc9da;line-height:1.5}
-label{display:block;margin:16px 0 8px}
-input,select,button{width:100%;padding:14px;border:0;border-radius:9px;font-size:16px}
+label{display:block;margin:15px 0 7px}
+input,select,button{width:100%;padding:13px;border:0;border-radius:9px;font-size:16px}
 input,select{background:#edf2f8;color:#172033}
-button{margin-top:16px;background:#16b99b;color:#06251f;font-weight:bold;cursor:pointer}
-button:disabled{opacity:.5}
-.secondary{background:#33445d;color:white}
-.lang{display:flex;gap:10px;align-items:center;margin:12px 0}
-.lang input{width:20px;height:20px}
-#status{margin-top:18px;padding:13px;background:#0b1728;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;color:#70e4ca}
-#account{margin:15px 0;padding:12px;background:#0b1728;border-radius:9px;color:#70e4ca;white-space:pre-wrap}
+button{margin-top:13px;background:#16b99b;color:#06251f;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+.secondary{background:#33445d;color:#fff}
+.lang{display:flex;gap:10px;align-items:center;margin:10px 0}
+.lang input{width:20px;height:20px;flex:0 0 20px}
+#status,#account{margin-top:16px;padding:13px;background:#0b1728;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
+#status{color:#70e4ca}
+#account{color:#70e4ca}
 small{color:#aab8c9;line-height:1.5}
-.hidden{display:none}
+.hidden{display:none!important}
+.tabs{display:flex;gap:8px;margin-bottom:12px}
+.tabs button{margin:0;padding:10px;font-size:14px}
+.tabs button.active{background:#16b99b;color:#06251f}
+.note{font-size:13px;color:#aab8c9}
 </style>
 </head>
 <body>
@@ -29,20 +36,24 @@ small{color:#aab8c9;line-height:1.5}
 <h1>GEM DUB AI</h1>
 <p style="text-align:center">Дубляжи видео бо зеҳни сунъӣ</p>
 
-<section id="loginBox">
-<h3>Воридшавӣ ба ҳисоб</h3>
+<section id="authBox">
+<div class="tabs">
+<button id="loginTab" class="active" type="button" onclick="showAuth('login')">Воридшавӣ</button>
+<button id="signupTab" class="secondary" type="button" onclick="showAuth('signup')">Сабти ном</button>
+</div>
 <label>Почтаи электронӣ</label>
 <input id="email" type="email" placeholder="Email" autocomplete="username">
-<label>Рамз</label>
+<label>Рамз (ҳадди ақал 8 аломат)</label>
 <input id="password" type="password" placeholder="Рамз" autocomplete="current-password">
-<button id="loginButton" onclick="login()">Ворид шудан</button>
+<button id="authButton" onclick="submitAuth()">Ворид шудан</button>
+<p class="note">Агар тасдиқи email фаъол бошад, пас аз сабти ном почтаро тасдиқ карда, баъд ворид шавед.</p>
 </section>
 
 <section id="appBox" class="hidden">
 <div id="account">Ҳисоб бор мешавад...</div>
 <button class="secondary" onclick="refreshAccount()">Навсозии ҳисоб</button>
 <label>Видеоро интихоб кунед</label>
-<input id="video" type="file" accept="video/*">
+<input id="video" type="file" accept="video/mp4,video/*">
 <label>Забони аслӣ</label>
 <select id="source">
 <option value="auto">Муайянкунии худкор</option>
@@ -57,159 +68,277 @@ small{color:#aab8c9;line-height:1.5}
 <div class="lang"><input type="checkbox" name="lang" value="russian">Русӣ</div>
 <small>Як ё ду забонро интихоб кунед. Барои ду забон ду видеои алоҳида дар ZIP сохта мешавад.</small>
 <button id="startButton" onclick="startDubbing()">Оғози дубляж</button>
+<button id="resumeButton" class="secondary hidden" onclick="resumeSavedProject()">Идомаи фармоиши охирин</button>
 <button class="secondary" onclick="logout()">Баромадан аз ҳисоб</button>
 </section>
+
 <div id="status">Барои оғоз ба ҳисоб ворид шавед.</div>
 </main>
 <script>
 const API="https://gem-dub-ai.onrender.com";
-const statusBox=document.getElementById("status");
-const loginBox=document.getElementById("loginBox");
-const appBox=document.getElementById("appBox");
-const loginButton=document.getElementById("loginButton");
-const startButton=document.getElementById("startButton");
-let token=localStorage.getItem("gemdub_token")||"";
+const $=id=>document.getElementById(id);
+let accessToken=localStorage.getItem("gemdub_access_token")||localStorage.getItem("gemdub_token")||"";
+let refreshToken=localStorage.getItem("gemdub_refresh_token")||"";
+let authMode="login";
+let refreshing=null;
+let activeProject=null;
+let activeFile=null;
 
-function show(message){statusBox.textContent=message}
-function authHeaders(){return {"Authorization":"Bearer "+token}}
+function show(message){$("status").textContent=message}
 function messageOf(value){
  if(value==null)return "";
  if(typeof value==="string")return value;
  if(typeof value!=="object")return String(value);
  for(const key of ["detail","message","error","description","msg","reason"]){
-  if(value[key]!=null){const m=messageOf(value[key]);if(m)return m}
+  if(value[key]!=null){const found=messageOf(value[key]);if(found)return found}
  }
  try{return JSON.stringify(value)}catch{return "Хатои номаълум"}
-}
-async function readResponse(response){
- const raw=await response.text();let data={};
- try{data=JSON.parse(raw)}catch{data={detail:raw}}
- if(!response.ok)throw new Error(messageOf(data)||"Хатои сервер: "+response.status);
- return data;
 }
 function friendlyError(message){
  const m=String(message||"Хатои номаълум"),low=m.toLowerCase();
  if(low.includes("quota_exceeded")||low.includes("insufficient_quota")||low.includes("quota exceeded"))
-  return "Кредитҳои ElevenLabs кофӣ нестанд.\nСабаб: "+m;
- if(low.includes("insufficient credits"))return "Кредитҳои ҳисоби шумо кофӣ нестанд.\n"+m;
+  return "Кредитҳои ElevenLabs кофӣ нестанд.\n"+m;
  return m;
 }
-async function login(){
- const email=document.getElementById("email").value.trim();
- const password=document.getElementById("password").value;
+async function readResponse(response){
+ const raw=await response.text();let data={};
+ try{data=raw?JSON.parse(raw):{}}catch{data={detail:raw}}
+ if(!response.ok)throw new Error(messageOf(data)||("Хатои сервер: "+response.status));
+ return data;
+}
+function saveTokens(data){
+ if(data.access_token){accessToken=data.access_token;localStorage.setItem("gemdub_access_token",accessToken);localStorage.setItem("gemdub_token",accessToken)}
+ if(data.refresh_token){refreshToken=data.refresh_token;localStorage.setItem("gemdub_refresh_token",refreshToken)}
+}
+function clearTokens(){
+ accessToken="";refreshToken="";
+ ["gemdub_access_token","gemdub_token","gemdub_refresh_token"].forEach(k=>localStorage.removeItem(k));
+}
+function authHeaders(extra={}){return {...extra,"Authorization":"Bearer "+accessToken}}
+async function refreshSession(){
+ if(!refreshToken)throw new Error("Сессия ба охир расид. Аз нав ворид шавед.");
+ if(refreshing)return refreshing;
+ refreshing=(async()=>{
+  const data=await readResponse(await fetch(API+"/api/auth/refresh",{
+   method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({refresh_token:refreshToken})
+  }));
+  saveTokens(data);
+  return accessToken;
+ })();
+ try{return await refreshing}finally{refreshing=null}
+}
+async function apiFetch(url,options={},retry=true){
+ const opts={...options,headers:{...(options.headers||{})}};
+ if(accessToken)opts.headers.Authorization="Bearer "+accessToken;
+ let response=await fetch(url,opts);
+ if(response.status===401&&retry&&refreshToken){
+  await refreshSession();
+  const again={...options,headers:{...(options.headers||{}),Authorization:"Bearer "+accessToken}};
+  response=await fetch(url,again);
+ }
+ return response;
+}
+function showAuth(mode){
+ authMode=mode;
+ $("loginTab").className=mode==="login"?"active":"secondary";
+ $("signupTab").className=mode==="signup"?"active":"secondary";
+ $("authButton").textContent=mode==="login"?"Ворид шудан":"Сабти ном";
+ $("password").autocomplete=mode==="login"?"current-password":"new-password";
+}
+async function submitAuth(){
+ const email=$("email").value.trim(),password=$("password").value;
  if(!email||!password){show("Email ва рамзро ворид кунед.");return}
- loginButton.disabled=true;show("Ба ҳисоб ворид шуда истодаед...");
+ if(authMode==="signup"&&password.length<8){show("Рамз бояд ҳадди ақал 8 аломат дошта бошад.");return}
+ $("authButton").disabled=true;show(authMode==="login"?"Ба ҳисоб ворид шуда истодаед...":"Сабти ном...");
  try{
-  const data=await readResponse(await fetch(API+"/api/auth/login",{
+  const endpoint=authMode==="login"?"/api/auth/login":"/api/auth/signup";
+  const data=await readResponse(await fetch(API+endpoint,{
    method:"POST",headers:{"Content-Type":"application/json"},
    body:JSON.stringify({email,password})
   }));
-  if(!data.access_token)throw new Error("Токени воридшавӣ гирифта нашуд.");
-  token=data.access_token;localStorage.setItem("gemdub_token",token);
-  loginBox.classList.add("hidden");appBox.classList.remove("hidden");
-  await refreshAccount();show("Воридшавӣ муваффақ шуд.");
- }catch(e){show("ХАТОИ ВОРИДШАВӢ:\n"+friendlyError(e.message))}
- finally{loginButton.disabled=false}
+  if(!data.access_token){
+   show("Сабти ном қабул шуд. Почтаи электрониро тасдиқ кунед, баъд ворид шавед.");
+   showAuth("login");return;
+  }
+  saveTokens(data);
+  $("authBox").classList.add("hidden");$("appBox").classList.remove("hidden");
+  await refreshAccount();
+  show("Воридшавӣ муваффақ шуд.");
+  showResumeButton();
+ }catch(e){show("ХАТО:\n"+friendlyError(e.message))}
+ finally{$("authButton").disabled=false}
 }
 async function refreshAccount(){
- if(!token)return;
+ if(!accessToken)return;
  try{
-  const data=await readResponse(await fetch(API+"/api/account",{headers:authHeaders()}));
-  document.getElementById("account").textContent=
-   "Ҳисоб фаъол аст\nКредитҳо: "+(data.balance??"—");
- }catch(e){document.getElementById("account").textContent=
-  "Ҳисоб дастрас нест: "+friendlyError(e.message)}
+  const data=await readResponse(await apiFetch(API+"/api/account"));
+  $("account").textContent="Ҳисоб фаъол аст\nКредитҳо: "+(data.balance??"—");
+ }catch(e){
+  $("account").textContent="Ҳисоб дастрас нест: "+friendlyError(e.message);
+  if(!refreshToken){clearTokens();$("authBox").classList.remove("hidden");$("appBox").classList.add("hidden")}
+ }
 }
 function logout(){
- token="";localStorage.removeItem("gemdub_token");
- loginBox.classList.remove("hidden");appBox.classList.add("hidden");
- show("Аз ҳисоб баромадед.");
+ clearTokens();localStorage.removeItem("gemdub_last_project");
+ $("authBox").classList.remove("hidden");$("appBox").classList.add("hidden");
+ $("resumeButton").classList.add("hidden");show("Аз ҳисоб баромадед.");
 }
 function sleep(ms){return new Promise(resolve=>setTimeout(resolve,ms))}
-async function fetchStatus(projectId){
- let lastError=null;
- for(let retry=0;retry<3;retry++){
-  try{
-   const response=await fetch(API+"/api/v1/dubbing/status/"+encodeURIComponent(projectId),
-    {headers:authHeaders()});
-   return await readResponse(response);
-  }catch(e){
-   lastError=e;
-   if(retry<2)await sleep(2500*(retry+1));
+function selectedLanguages(){
+ return [...document.querySelectorAll('input[name="lang"]:checked')].map(x=>x.value);
+}
+function saveProject(project){
+ activeProject=project;
+ localStorage.setItem("gemdub_last_project",JSON.stringify(project));
+ showResumeButton();
+}
+function showResumeButton(){
+ const raw=localStorage.getItem("gemdub_last_project");
+ $("resumeButton").classList.toggle("hidden",!raw);
+}
+async function getStatus(projectId){
+ const response=await apiFetch(API+"/api/v1/dubbing/status/"+encodeURIComponent(projectId));
+ return readResponse(response);
+}
+async function pollProject(project,lostFile=false){
+ const codes={tajik:"tg",persian:"fa",russian:"ru"};
+ let transient=0;
+ let languageAddAttempted=false;
+ show("Лоиҳа санҷида мешавад...");
+ for(let i=0;i<360;i++){
+  await sleep(5000);
+  let data;
+  try{data=await getStatus(project.project_id);transient=0}
+  catch(e){
+   transient++;
+   show("Пайвастшавӣ муваққатан қатъ шуд. Боз кӯшиш мекунем...\n"+e.message);
+   if(transient>=8)throw new Error("Пайвастшавӣ барқарор нашуд. Лоиҳа нигоҳ дошта шудааст; баъдтар идома диҳед.");
+   continue;
+  }
+  if(data.status==="refunded"||data.project_status==="failed"||data.project_status==="error"){
+   throw new Error("Дубляж ноком шуд. Кредитҳо мувофиқи қоидаи сервер баргардонида мешаванд.\n"+
+    messageOf(data.project_error||data.languages?.find(x=>x.error)?.error||"Сабаби хатогӣ маълум нест."));
+  }
+  const results=Array.isArray(data.languages)?data.languages:[];
+  const missing=project.languages.filter(name=>!results.some(x=>x.language===codes[name]));
+  if(missing.length&&project.languages.length===2&&!languageAddAttempted){
+   languageAddAttempted=true;
+   show("Забони дуюм илова нашудааст. Як бор кӯшиши илова мекунем...");
+   const add=await apiFetch(API+"/api/v1/dubbing/add-language/"+encodeURIComponent(project.project_id),{method:"POST"});
+   if(!add.ok)throw new Error("Иловаи забони дуюм ноком шуд: "+messageOf(await add.json().catch(()=>({}))));
+   data=await getStatus(project.project_id);
+  }
+  const done=project.languages.every(name=>{
+   const item=results.find(x=>x.language===codes[name]);
+   return item&&item.status==="completed";
+  });
+  show("Дубляж дар ҳоли иҷро...\nҲолати лоиҳа: "+(data.project_status||"processing")+"\n"+
+   results.map(x=>(x.language||"Забон")+": "+(x.status||"номаълум")).join("\n"));
+  if(done&&data.project_status==="ready"){
+   project.status="completed";saveProject(project);
+   await refreshAccount();
+   if(!activeFile){
+    show("Дубляж анҷом ёфт!\nБарои сохтани MP4-и ниҳоӣ видеои аслиро аз нав интихоб кунед.");
+    $("video").focus();return;
+   }
+   await renderProject(project,activeFile);return;
   }
  }
- throw lastError||new Error("Ҳолати лоиҳа гирифта нашуд");
+ throw new Error("Мӯҳлати интизорӣ гузашт. Фармоиш дар сервер нигоҳ дошта шудааст.");
+}
+async function renderProject(project,file){
+ if(!file){
+  show("Дубляж анҷом ёфт. Видеои аслиро интихоб кунед ва тугмаи «Сохтани натиҷа»-ро пахш кунед.");
+  $("startButton").textContent="Сохтани натиҷаи дубляж";
+  return;
+ }
+ show("Файлҳои аудио гирифта мешаванд ва MP4 сохта мешавад...");
+ const form=new FormData();form.append("video",file);form.append("languages",project.languages.join(","));
+ const response=await apiFetch(API+"/api/v1/dubbing/render/"+encodeURIComponent(project.project_id),{method:"POST",body:form});
+ if(!response.ok)throw new Error(messageOf(await response.json().catch(()=>({detail:"Хатои сохтани видео"}))));
+ const blob=await response.blob();
+ if(!blob.size)throw new Error("Файли натиҷа холӣ аст.");
+ const url=URL.createObjectURL(blob),link=document.createElement("a");
+ link.href=url;link.download="GEM_DUB_AI_results.zip";
+ document.body.appendChild(link);link.click();link.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),60000);
+ localStorage.removeItem("gemdub_last_project");activeProject=null;
+ $("startButton").textContent="Оғози дубляж";
+ show("ТАЙЁР!\nZIP-и видеоҳои дубляжшуда зеркашӣ шуд.");
+ await refreshAccount();showResumeButton();
 }
 async function startDubbing(){
- if(!token){show("Аввал ба ҳисоб ворид шавед.");return}
- const file=document.getElementById("video").files[0];
- const languages=[...document.querySelectorAll('input[name="lang"]:checked')].map(x=>x.value);
- const source=document.getElementById("source").value;
+ if(!accessToken){show("Аввал ба ҳисоб ворид шавед.");return}
+ const file=$("video").files[0],languages=selectedLanguages(),source=$("source").value;
  if(!file){show("Аввал видеоро интихоб кунед.");return}
  if(file.size>200*1024*1024){show("Ҳаҷми видео набояд аз 200 MB зиёд бошад.");return}
  if(languages.length<1||languages.length>2){show("Як ё ду забонро интихоб кунед.");return}
-
- startButton.disabled=true;
+ $("startButton").disabled=true;
  try{
-  show("Видео ба сервер фиристода мешавад...");
-  const form=new FormData();
-  form.append("video",file);form.append("languages",languages.join(","));
-  form.append("source_language",source);
-  const created=await readResponse(await fetch(API+"/api/v1/dubbing/create",{
-   method:"POST",headers:authHeaders(),body:form
-  }));
-  const projectId=created.project_id;
-  if(!projectId)throw new Error("ID-и лоиҳа аз сервер гирифта нашуд.");
-  localStorage.setItem("gemdub_last_project",JSON.stringify({
-   project_id:projectId,languages,created_at:Date.now()
-  }));
-  show("Лоиҳа сохта шуд. Коркард оғоз ёфт...");
-  const codes={tajik:"tg",persian:"fa",russian:"ru"};
-  let completed=false,transientErrors=0;
-  for(let attempt=0;attempt<360;attempt++){
-   await sleep(5000);
-   let data;
-   try{data=await fetchStatus(projectId);transientErrors=0}
-   catch(e){
-    transientErrors++;
-    show("Пайвастшавӣ муваққатан қатъ шуд. Боз кӯшиш мекунем...\n"+e.message);
-    if(transientErrors>=8)throw new Error("Пайвастшавӣ барқарор нашуд. Лоиҳа метавонад дар сервер идома дошта бошад; баъдтар аз нав санҷед.");
-    continue;
+  activeFile=file;
+  const previous=localStorage.getItem("gemdub_last_project");
+  if(previous){
+   const saved=JSON.parse(previous);
+   if(saved.languages.join(",")===languages.join(",")){
+    if(saved.status==="completed"){await renderProject(saved,file);return;}
+    saveProject(saved);
+    await pollProject(saved,false);
+    return;
    }
-   const results=Array.isArray(data.languages)?data.languages:[];
-   const failed=results.find(x=>x.status==="failed"||x.status==="error");
-   if(failed||data.project_status==="failed"||data.project_status==="error")
-    throw new Error("Дубляж ноком шуд.\n"+messageOf(failed?.error||data.project_error||"Сабаби хатогӣ аз провайдер гирифта нашуд."));
-   const done=languages.every(name=>{
-    const item=results.find(x=>x.language===codes[name]);
-    return item&&item.status==="completed";
-   });
-   show("Дубляж дар ҳоли иҷро...\n"+
-    "Ҳолати лоиҳа: "+(data.project_status||"processing")+"\n"+
-    results.map(x=>(x.language||"Забон")+": "+(x.status||"номаълум")).join("\n"));
-   if(done&&data.project_status==="ready"){completed=true;break}
+   throw new Error("Фармоиши қаблӣ ҳанӯз нигоҳ дошта шудааст. Аввал онро идома диҳед ё анҷом диҳед.");
   }
-  if(!completed)throw new Error("Вақти интизорӣ ба охир расид. Лоиҳа метавонад ҳоло ҳам дар сервер кор кунад.");
-  show("Дубляж анҷом ёфт. Видеоҳо ҷамъ карда мешаванд...");
-  const renderForm=new FormData();
-  renderForm.append("video",file);renderForm.append("languages",languages.join(","));
-  const rendered=await fetch(API+"/api/v1/dubbing/render/"+encodeURIComponent(projectId),{
-   method:"POST",headers:authHeaders(),body:renderForm
-  });
-  if(!rendered.ok)throw new Error(messageOf(await rendered.json().catch(()=>({detail:"Хатои сохтани видео"}))));
-  const blob=await rendered.blob();
-  if(!blob.size)throw new Error("Файли натиҷа холӣ аст.");
-  const url=URL.createObjectURL(blob),link=document.createElement("a");
-  link.href=url;link.download="GEM_DUB_AI_results.zip";
-  document.body.appendChild(link);link.click();link.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),60000);
-  localStorage.removeItem("gemdub_last_project");
-  show("ТАЙЁР!\nZIP-и видеоҳои дубляжшуда зеркашӣ шуд.");
-  await refreshAccount();
+  show("Видео ба сервер фиристода мешавад...");
+  const form=new FormData();form.append("video",file);
+  form.append("languages",languages.join(","));form.append("source_language",source);
+  const created=await readResponse(await apiFetch(API+"/api/v1/dubbing/create",{method:"POST",body:form}));
+  const project={project_id:created.project_id,job_id:created.job_id,languages:created.languages||languages,
+   created_at:Date.now(),status:"processing"};
+  saveProject(project);
+  if(created.warning)show("Огоҳӣ: "+created.warning+"\nЛоиҳа идома меёбад...");
+  await pollProject(project,false);
  }catch(e){show("ХАТО:\n"+friendlyError(e.message))}
- finally{startButton.disabled=false}
+ finally{$("startButton").disabled=false}
 }
-if(token){loginBox.classList.add("hidden");appBox.classList.remove("hidden");refreshAccount()}
+async function resumeSavedProject(){
+ const raw=localStorage.getItem("gemdub_last_project");
+ if(!raw){show("Фармоиши нигоҳдошташуда нест.");return}
+ $("resumeButton").disabled=true;
+ try{
+  const project=JSON.parse(raw);activeProject=project;
+  if(project.status==="completed"){
+   const file=$("video").files[0];
+   if(file){await renderProject(project,file)}
+   else show("Дубляж анҷом ёфтааст. Видеои аслиро интихоб кунед, баъд «Оғози дубляж»-ро пахш кунед.");
+  }else{
+   await pollProject(project,true);
+  }
+ }catch(e){show("ХАТО:\n"+friendlyError(e.message))}
+ finally{$("resumeButton").disabled=false}
+}
+$("video").addEventListener("change",()=>{
+ const saved=localStorage.getItem("gemdub_last_project");
+ if(saved){try{const p=JSON.parse(saved);if(p.status==="completed")$("startButton").textContent="Сохтани натиҷаи дубляж"}catch{}}
+});
+async function initialize(){
+ if(accessToken){
+  $("authBox").classList.add("hidden");$("appBox").classList.remove("hidden");
+  try{await refreshAccount()}catch{}
+  showResumeButton();
+  const raw=localStorage.getItem("gemdub_last_project");
+  if(raw){
+   try{
+    const project=JSON.parse(raw);
+    if(project.status!=="completed"){
+     show("Фармоиши охирин ёфт шуд. Барои идома тугмаи «Идомаи фармоиши охирин»-ро пахш кунед.");
+    }else{
+     show("Дубляжи охирин анҷом ёфтааст. Барои гирифтани MP4 видеои аслиро интихоб кунед.");
+    }
+   }catch{localStorage.removeItem("gemdub_last_project")}
+  }else show("Ҳисоб фаъол аст. Видеоро интихоб кунед.");
+ }
+}
+initialize();
 </script>
 </body>
 </html>

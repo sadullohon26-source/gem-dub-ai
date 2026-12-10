@@ -10,38 +10,35 @@ import imageio_ffmpeg
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, Field
 
-APP_VERSION = "4.5.0"
+APP_VERSION = "5.0.0"
 ELEVENLABS_URL = "https://api.elevenlabs.io/v1/dubbing/project"
 LANGUAGES = {"tajik": "tg", "persian": "fa", "russian": "ru"}
+LANGUAGE_NAMES = {"tg": "Тоҷикӣ", "fa": "Форсӣ", "ru": "Русӣ"}
 MAX_FILE_SIZE = 200 * 1024 * 1024
 VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".avi", ".webm")
 
 app = FastAPI(title="GEM DUB AI API", version=APP_VERSION)
 app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
 )
 
 
 def supabase_config(use_auth_key=False):
     url = (os.getenv("SUPABASE_URL") or "").rstrip("/")
     if use_auth_key:
-        key = (os.getenv("SUPABASE_ANON_KEY")
-               or os.getenv("SUPABASE_PUBLISHABLE_KEY") or "")
+        key = os.getenv("SUPABASE_ANON_KEY") or os.getenv("SUPABASE_PUBLISHABLE_KEY") or ""
     else:
         key = os.getenv("SUPABASE_SECRET_KEY") or ""
     if not url or not key:
-        raise HTTPException(500, "Supabase configuration is incomplete")
+        raise HTTPException(500, "Танзимоти Supabase дар Render нопурра аст")
     return url, key
 
 
-def headers_for(key):
+def auth_headers(key):
     return {"apikey": key, "Authorization": f"Bearer {key}"}
 
 
@@ -50,13 +47,13 @@ def db_request(method, path, **kwargs):
     try:
         response = requests.request(
             method, f"{url}/rest/v1/{path}",
-            headers={**headers_for(key), **kwargs.pop("headers", {})},
+            headers={**auth_headers(key), **kwargs.pop("headers", {})},
             timeout=45, **kwargs
         )
     except requests.RequestException:
         raise HTTPException(502, "Пайвастшавӣ ба базаи маълумот ноком шуд")
     if not response.ok:
-        raise HTTPException(502, "Амалиёти база ноком шуд: " + response.text[:400])
+        raise HTTPException(502, "Амалиёти база ноком шуд: " + response.text[:500])
     return response
 
 
@@ -78,7 +75,7 @@ def auth_user(authorization):
     token = authorization.split(" ", 1)[1].strip()
     if not token:
         raise HTTPException(401, "Сессия нодуруст аст")
-    url, key = supabase_config(use_auth_key=True)
+    url, key = supabase_config(True)
     try:
         response = requests.get(
             f"{url}/auth/v1/user",
@@ -87,8 +84,10 @@ def auth_user(authorization):
         )
     except requests.RequestException:
         raise HTTPException(502, "Санҷиши ҳисоби корбар дастнорас аст")
-    if not response.ok:
+    if response.status_code == 401 or response.status_code == 403:
         raise HTTPException(401, "Сессия ба охир расид. Аз нав ворид шавед.")
+    if not response.ok:
+        raise HTTPException(502, "Санҷиши сессия ноком шуд: " + response.text[:300])
     user = response.json()
     if not user.get("id"):
         raise HTTPException(401, "Корбар тасдиқ нашуд")
@@ -102,10 +101,14 @@ def eleven_headers():
     return {"xi-api-key": key}
 
 
-def eleven_json(response):
+def provider_json(response):
     if not response.ok:
-        detail = response.text[:900]
-        raise HTTPException(502, "ElevenLabs: " + detail)
+        try:
+            body = response.json()
+            detail = body.get("detail") or body.get("message") or body
+        except ValueError:
+            detail = response.text
+        raise HTTPException(502, "ElevenLabs: " + str(detail)[:1200])
     try:
         return response.json()
     except ValueError:
@@ -114,10 +117,8 @@ def eleven_json(response):
 
 def parse_languages(value):
     aliases = {"tg": "tajik", "fa": "persian", "ru": "russian"}
-    selected = [
-        aliases.get(x.strip().lower(), x.strip().lower())
-        for x in value.split(",") if x.strip()
-    ]
+    selected = [aliases.get(x.strip().lower(), x.strip().lower())
+                for x in value.split(",") if x.strip()]
     if not 1 <= len(selected) <= 2:
         raise HTTPException(400, "Як ё ду забонро интихоб кунед")
     if len(set(selected)) != len(selected):
@@ -129,9 +130,7 @@ def parse_languages(value):
 
 def reserve_job(user_id, credits, languages):
     result = rpc("gemdub_reserve_dubbing_job", {
-        "p_user_id": user_id,
-        "p_credits": credits,
-        "p_languages": languages,
+        "p_user_id": user_id, "p_credits": credits, "p_languages": languages
     })
     if isinstance(result, list):
         result = result[0] if result else None
@@ -162,23 +161,23 @@ def set_job_status(job_id, status):
 
 
 def refund_job(job_id):
-    # The SQL function accepts only created/failed jobs.
-    # Change status first; never refund a still-processing or completed job.
+    # SQL refund RPC is the authority for one-time refund protection.
+    # Its existing contract accepts jobs in created/failed states.
     set_job_status(job_id, "failed")
-    return rpc("gemdub_refund_dubbing_job", {"p_job_id": job_id})
+    result = rpc("gemdub_refund_dubbing_job", {"p_job_id": job_id})
+    if result is False:
+        raise HTTPException(502, "Баргардонидани кредитҳо аз ҷониби база тасдиқ нашуд")
+    return result
 
 
 def get_owned_job(user_id, project_id):
-    response = db_request(
+    rows = db_request(
         "GET", "dubbing_jobs",
         params={
-            "select": "id,user_id,project_id,languages,credits,status",
-            "user_id": f"eq.{user_id}",
-            "project_id": f"eq.{project_id}",
-            "limit": "1",
+            "select": "id,user_id,project_id,languages,credits,status,refunded_at",
+            "user_id": f"eq.{user_id}", "project_id": f"eq.{project_id}", "limit": "1"
         },
-    )
-    rows = response.json()
+    ).json()
     if not rows:
         raise HTTPException(404, "Лоиҳа ёфт нашуд ё ба ҳисоби шумо тааллуқ надорад")
     return rows[0]
@@ -193,14 +192,18 @@ def video_duration(path):
     if not match:
         raise HTTPException(400, "Давомнокии видеоро муайян карда нашуд")
     h, m, s = match.groups()
-    return int(h) * 3600 + int(m) * 60 + float(s)
+    duration = int(h) * 3600 + int(m) * 60 + float(s)
+    if duration <= 0:
+        raise HTTPException(400, "Давомнокии видео нодуруст аст")
+    return duration
 
 
 async def save_upload(upload):
     suffix = os.path.splitext(upload.filename or "")[1].lower()
+    if suffix not in VIDEO_EXTENSIONS:
+        raise HTTPException(400, "Формати видео дастгирӣ намешавад")
     temp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
-    path = temp.name
-    size = 0
+    path, size = temp.name, 0
     try:
         while True:
             chunk = await upload.read(1024 * 1024)
@@ -223,24 +226,49 @@ async def save_upload(upload):
 
 
 def project_error(project):
-    for key in ("error", "error_message", "message", "status_message",
-                "failure_reason"):
+    for key in ("error", "error_message", "message", "status_message", "failure_reason"):
         value = project.get(key) if isinstance(project, dict) else None
         if isinstance(value, str) and value.strip():
             return value.strip()[:1200]
     return None
 
 
+def get_provider_project(project_id, headers):
+    return provider_json(requests.get(
+        f"{ELEVENLABS_URL}/{project_id}", headers=headers, timeout=60
+    ))
+
+
+def get_provider_languages(project_id, project, headers):
+    items = []
+    for language_id in project.get("language_ids", []) or []:
+        item = provider_json(requests.get(
+            f"{ELEVENLABS_URL}/{project_id}/language/{language_id}",
+            headers=headers, timeout=60
+        ))
+        items.append({
+            "language_id": language_id,
+            "language": item.get("target_language"),
+            "status": item.get("status"),
+            "error": item.get("error") or item.get("error_message"),
+        })
+    return items
+
+
 class AuthInput(BaseModel):
-    email: str
-    password: str
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+
+
+class RefreshInput(BaseModel):
+    refresh_token: str = Field(min_length=10)
 
 
 @app.get("/")
 def home():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
     if not os.path.isfile(path):
-        raise HTTPException(404, "index.html not found")
+        raise HTTPException(404, "index.html дар баста мавҷуд нест")
     return FileResponse(path, media_type="text/html")
 
 
@@ -251,15 +279,12 @@ def health():
 
 @app.post("/api/auth/signup")
 def signup(payload: AuthInput):
-    email = payload.email.strip().lower()
-    if "@" not in email or len(payload.password) < 8:
-        raise HTTPException(400, "Email ё рамз нодуруст аст (рамз ҳадди ақал 8 аломат)")
-    url, key = supabase_config(use_auth_key=True)
+    url, key = supabase_config(True)
     try:
         response = requests.post(
             f"{url}/auth/v1/signup",
             headers={"apikey": key, "Content-Type": "application/json"},
-            json={"email": email, "password": payload.password},
+            json={"email": str(payload.email).lower(), "password": payload.password},
             timeout=30,
         )
     except requests.RequestException:
@@ -267,36 +292,62 @@ def signup(payload: AuthInput):
     if not response.ok:
         raise HTTPException(400, response.text[:500])
     data = response.json()
-    session = data.get("session") or {}
-    user = data.get("user") or data
+    session, user = data.get("session") or {}, data.get("user") or data
     return {
         "message": "Сабти ном анҷом ёфт",
-        "user": {"id": user.get("id"), "email": user.get("email") or email},
+        "confirmation_required": not bool(session.get("access_token")),
         "access_token": session.get("access_token"),
         "refresh_token": session.get("refresh_token"),
+        "user": {"id": user.get("id"), "email": user.get("email") or str(payload.email)},
     }
 
 
 @app.post("/api/auth/login")
 def login(payload: AuthInput):
-    url, key = supabase_config(use_auth_key=True)
+    url, key = supabase_config(True)
     try:
         response = requests.post(
             f"{url}/auth/v1/token?grant_type=password",
             headers={"apikey": key, "Content-Type": "application/json"},
-            json={"email": payload.email.strip().lower(),
-                  "password": payload.password},
+            json={"email": str(payload.email).lower(), "password": payload.password},
             timeout=30,
         )
     except requests.RequestException:
         raise HTTPException(502, "Воридшавӣ муваққатан дастнорас аст")
     if not response.ok:
-        raise HTTPException(401, response.text[:400])
+        raise HTTPException(401, response.text[:500])
     data = response.json()
     user = data.get("user") or {}
     return {
         "access_token": data.get("access_token"),
         "refresh_token": data.get("refresh_token"),
+        "expires_in": data.get("expires_in"),
+        "user": {"id": user.get("id"), "email": user.get("email")},
+    }
+
+
+@app.post("/api/auth/refresh")
+def refresh_session(payload: RefreshInput):
+    url, key = supabase_config(True)
+    try:
+        response = requests.post(
+            f"{url}/auth/v1/token?grant_type=refresh_token",
+            headers={"apikey": key, "Content-Type": "application/json"},
+            json={"refresh_token": payload.refresh_token},
+            timeout=30,
+        )
+    except requests.RequestException:
+        raise HTTPException(502, "Навсозии сессия дастнорас аст")
+    if not response.ok:
+        raise HTTPException(401, "Сессия ба охир расид. Аз нав ворид шавед.")
+    data = response.json()
+    if not data.get("access_token") or not data.get("refresh_token"):
+        raise HTTPException(502, "Supabase токенҳои навро барнагардонд")
+    user = data.get("user") or {}
+    return {
+        "access_token": data["access_token"],
+        "refresh_token": data["refresh_token"],
+        "expires_in": data.get("expires_in"),
         "user": {"id": user.get("id"), "email": user.get("email")},
     }
 
@@ -310,24 +361,20 @@ def account(authorization: str = Header(default="")):
     ).json()
     return {
         "user_id": user["id"], "email": user.get("email"),
-        "balance": rows[0].get("balance", 0) if rows else 0,
-        "currency": "credit",
+        "balance": rows[0].get("balance", 0) if rows else 0, "currency": "credit",
     }
 
 
 @app.post("/api/v1/dubbing/create")
 async def create_dubbing(
-    video: UploadFile = File(...),
-    languages: str = Form(...),
-    source_language: str = Form("tr"),
-    authorization: str = Header(default=""),
+    video: UploadFile = File(...), languages: str = Form(...),
+    source_language: str = Form("tr"), authorization: str = Header(default="")
 ):
     user = auth_user(authorization)
-    if not video.filename or not video.filename.lower().endswith(VIDEO_EXTENSIONS):
-        raise HTTPException(400, "Формати видео дастгирӣ намешавад")
     selected = parse_languages(languages)
     path = None
     job_id = None
+    project_id = None
     provider_project_created = False
     try:
         headers = eleven_headers()
@@ -347,37 +394,35 @@ async def create_dubbing(
         with open(path, "rb") as source:
             response = requests.post(
                 ELEVENLABS_URL, headers=headers, data=form_data,
-                files={"file": (video.filename, source,
-                                video.content_type or "video/mp4")},
+                files={"file": (video.filename, source, video.content_type or "video/mp4")},
                 timeout=300,
             )
-        project = eleven_json(response)
+        project = provider_json(response)
         project_id = project.get("project_id")
         if not project_id:
             raise HTTPException(502, "ElevenLabs project ID нагардонд")
         provider_project_created = True
         link_project(job_id, project_id)
 
+        warning = None
         if len(selected) == 2:
-            second_response = requests.post(
-                f"{ELEVENLABS_URL}/{project_id}/language",
-                headers={**headers, "Content-Type": "application/json"},
-                json={"target_language": LANGUAGES[selected[1]]},
-                timeout=90,
-            )
-            second = eleven_json(second_response)
-            if not second.get("language_id"):
-                # Do not auto-refund: first language project may still be running.
-                raise HTTPException(
-                    502,
-                    f"Лоиҳаи забони аввал сохта шуд, аммо иловаи забони дуюм ноком шуд. "
-                    f"ID лоиҳа: {project_id}. Кредитҳо ҳоло баргардонида нашудаанд."
-                )
+            try:
+                added = provider_json(requests.post(
+                    f"{ELEVENLABS_URL}/{project_id}/language",
+                    headers={**headers, "Content-Type": "application/json"},
+                    json={"target_language": LANGUAGES[selected[1]]},
+                    timeout=90,
+                ))
+                if not added.get("language_id"):
+                    warning = "Забони дуюм ҳоло илова нашуд. Аз тугмаи «Идомаи забони дуюм» истифода баред."
+            except HTTPException as exc:
+                warning = str(exc.detail)
 
         return {
             "project_id": project_id, "job_id": job_id,
             "status": "created", "languages": selected,
             "credits_reserved": credits, "duration_seconds": round(duration, 2),
+            "warning": warning,
         }
 
     except HTTPException:
@@ -388,12 +433,8 @@ async def create_dubbing(
                 pass
         raise
     except requests.Timeout:
-        # Provider may have accepted the request; do not refund an ambiguous timeout.
-        raise HTTPException(
-            504,
-            "Дархост вақтро гузаронд. Пеш аз такрор ҳолати фармоишро санҷед; "
-            "кредитҳо худкор баргардонида нашуданд."
-        )
+        # The provider may have accepted the request; keep the reservation to avoid double refunds.
+        raise HTTPException(504, "Дархост вақтро гузаронд. Пеш аз такрор фармоишро санҷед.")
     except requests.RequestException as exc:
         if job_id and not provider_project_created:
             try:
@@ -401,16 +442,43 @@ async def create_dubbing(
             except Exception:
                 pass
         raise HTTPException(502, f"Пайвастшавӣ ба ElevenLabs ноком шуд: {exc}")
-    except Exception as exc:
-        if job_id and not provider_project_created:
-            try:
-                refund_job(job_id)
-            except Exception:
-                pass
-        raise HTTPException(500, str(exc))
     finally:
         if path and os.path.exists(path):
             os.remove(path)
+
+
+@app.post("/api/v1/dubbing/add-language/{project_id}")
+def add_missing_language(
+    project_id: str, authorization: str = Header(default="")
+):
+    user = auth_user(authorization)
+    job = get_owned_job(user["id"], project_id)
+    if job.get("status") in ("failed", "refunded"):
+        raise HTTPException(409, "Ин фармоиш ноком ё баргардонида шудааст")
+    selected = job.get("languages") or []
+    if len(selected) != 2:
+        raise HTTPException(400, "Ин фармоиш танҳо як забон дорад")
+    headers = eleven_headers()
+    try:
+        project = get_provider_project(project_id, headers)
+        current = get_provider_languages(project_id, project, headers)
+        existing = {x.get("language") for x in current}
+        missing = [LANGUAGES[x] for x in selected if LANGUAGES[x] not in existing]
+        if not missing:
+            return {"project_id": project_id, "status": "already_added", "languages": current}
+        if len(missing) > 1:
+            raise HTTPException(409, "Лоиҳаи провайдер забонҳои интизоршударо надорад; ба дастгирӣ муроҷиат кунед")
+        result = provider_json(requests.post(
+            f"{ELEVENLABS_URL}/{project_id}/language",
+            headers={**headers, "Content-Type": "application/json"},
+            json={"target_language": missing[0]}, timeout=90
+        ))
+        return {
+            "project_id": project_id, "status": "language_added",
+            "language_id": result.get("language_id"), "language": missing[0],
+        }
+    except requests.RequestException:
+        raise HTTPException(502, "Илова кардани забон ба ElevenLabs дастнорас аст")
 
 
 @app.get("/api/v1/dubbing/status/{project_id}")
@@ -419,39 +487,30 @@ def dubbing_status(project_id: str, authorization: str = Header(default="")):
     job = get_owned_job(user["id"], project_id)
     headers = eleven_headers()
     try:
-        project = eleven_json(requests.get(
-            f"{ELEVENLABS_URL}/{project_id}", headers=headers, timeout=60
-        ))
-        results = []
-        for language_id in project.get("language_ids", []):
-            language = eleven_json(requests.get(
-                f"{ELEVENLABS_URL}/{project_id}/language/{language_id}",
-                headers=headers, timeout=60
-            ))
-            results.append({
-                "language_id": language_id,
-                "language": language.get("target_language"),
-                "status": language.get("status"),
-                "error": language.get("error"),
-            })
+        project = get_provider_project(project_id, headers)
+        results = get_provider_languages(project_id, project, headers)
     except requests.RequestException:
         raise HTTPException(502, "Ҳолати лоиҳа аз ElevenLabs гирифта нашуд")
 
     expected = {LANGUAGES[x] for x in (job.get("languages") or [])}
     actual = {x.get("language") for x in results}
+    expected_results = [x for x in results if x.get("language") in expected]
     failed = project.get("status") in ("failed", "error") or any(
-        x.get("status") in ("failed", "error") for x in results
+        x.get("status") in ("failed", "error") for x in expected_results
     )
     complete = (
         project.get("status") == "ready"
         and expected.issubset(actual)
-        and all(x.get("status") == "completed"
-                for x in results if x.get("language") in expected)
+        and all(x.get("status") == "completed" for x in expected_results)
+        and len(expected_results) == len(expected)
     )
 
     if failed:
-        if job.get("status") not in ("refunded", "failed"):
-            refund_job(job["id"])
+        if not job.get("refunded_at") and job.get("status") not in ("refunded",):
+            try:
+                refund_job(job["id"])
+            except HTTPException:
+                pass
         status = "refunded"
     elif complete:
         if job.get("status") != "completed":
@@ -469,89 +528,87 @@ def dubbing_status(project_id: str, authorization: str = Header(default="")):
         "project_id": project_id, "status": status,
         "project_status": project.get("status"),
         "project_error": project_error(project),
+        "expected_languages": sorted(expected),
+        "missing_languages": sorted(expected - actual),
         "languages": results,
     }
 
 
 @app.post("/api/v1/dubbing/render/{project_id}")
 async def render_dubbing(
-    project_id: str,
-    video: UploadFile = File(...),
-    languages: str = Form(...),
-    authorization: str = Header(default=""),
+    project_id: str, video: UploadFile = File(...), languages: str = Form(...),
+    authorization: str = Header(default="")
 ):
     user = auth_user(authorization)
     job = get_owned_job(user["id"], project_id)
     if job.get("status") != "completed":
-        raise HTTPException(409, "Дубляж ҳанӯз анҷом наёфтааст")
+        raise HTTPException(409, "Дубляж ҳанӯз пурра анҷом наёфтааст")
     selected = parse_languages(languages)
     if selected != job.get("languages"):
         raise HTTPException(400, "Забонҳо бо фармоиш мувофиқат намекунанд")
-    if not video.filename or not video.filename.lower().endswith(VIDEO_EXTENSIONS):
-        raise HTTPException(400, "Формати видео дастгирӣ намешавад")
 
     video_path = None
     work_dir = None
     zip_path = None
     try:
         headers = eleven_headers()
-        project = eleven_json(requests.get(
-            f"{ELEVENLABS_URL}/{project_id}", headers=headers, timeout=60
-        ))
+        project = get_provider_project(project_id, headers)
         if project.get("status") != "ready":
-            raise HTTPException(409, "Лоиҳа ҳанӯз омода нест")
-
-        language_map = {}
-        for language_id in project.get("language_ids", []):
-            item = eleven_json(requests.get(
-                f"{ELEVENLABS_URL}/{project_id}/language/{language_id}",
-                headers=headers, timeout=60
-            ))
-            language_map[item.get("target_language")] = item
+            raise HTTPException(409, "Лоиҳаи ElevenLabs ҳанӯз омода нест")
+        language_items = get_provider_languages(project_id, project, headers)
+        language_map = {x.get("language"): x for x in language_items}
 
         video_path = await save_upload(video)
-        duration = video_duration(video_path)
+        video_duration(video_path)  # Validate the uploaded video before processing.
         work_dir = tempfile.mkdtemp(prefix="gemdub_")
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
         outputs = []
 
         for name in selected:
-            item = language_map.get(LANGUAGES[name])
+            code = LANGUAGES[name]
+            item = language_map.get(code)
             if not item or item.get("status") != "completed":
-                raise HTTPException(409, f"Дубляжи {name} омода нест")
-            audio_url = (item.get("outputs") or {}).get("lossless_audio")
+                raise HTTPException(409, f"Дубляжи {LANGUAGE_NAMES[code]} омода нест")
+            language_id = item.get("language_id")
+            detail = provider_json(requests.get(
+                f"{ELEVENLABS_URL}/{project_id}/language/{language_id}",
+                headers=headers, timeout=60
+            ))
+            audio_url = (detail.get("outputs") or {}).get("lossless_audio")
             if not audio_url:
-                raise HTTPException(502, f"Аудиои {name} дастрас нест")
+                raise HTTPException(502, f"Аудиои {LANGUAGE_NAMES[code]} дастрас нест")
             audio_response = requests.get(audio_url, timeout=300)
-            if not audio_response.ok:
-                raise HTTPException(502, f"Аудиои {name} зеркашӣ нашуд")
-            audio_path = os.path.join(work_dir, name + ".flac")
-            with open(audio_path, "wb") as f:
-                f.write(audio_response.content)
+            if not audio_response.ok or not audio_response.content:
+                raise HTTPException(502, f"Аудиои {LANGUAGE_NAMES[code]} зеркашӣ нашуд")
+            audio_path = os.path.join(work_dir, f"{name}.flac")
+            with open(audio_path, "wb") as stream:
+                stream.write(audio_response.content)
 
             output_path = os.path.join(work_dir, f"GEM_DUB_AI_{name}.mp4")
-            result = subprocess.run(
-                [ffmpeg, "-y", "-i", video_path, "-i", audio_path,
-                 "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-                 "-c:a", "aac", "-b:a", "192k", "-t", str(duration),
-                 "-movflags", "+faststart", output_path],
-                capture_output=True, text=True, timeout=600
-            )
-            if result.returncode != 0 or not os.path.isfile(output_path):
-                raise HTTPException(500, "Сохтани MP4 ноком шуд: " +
-                                    (result.stderr or "")[-700:])
+            command = [
+                ffmpeg, "-y", "-i", video_path, "-i", audio_path,
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                "-af", "apad", "-shortest", "-movflags", "+faststart",
+                output_path,
+            ]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=900)
+            if result.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) < 1024:
+                raise HTTPException(500, f"Сохтани видеои {LANGUAGE_NAMES[code]} ноком шуд: " +
+                                    (result.stderr or "")[-900:])
             outputs.append(output_path)
 
-        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
-        zip_path = tmp.name
-        tmp.close()
+        fd, zip_path = tempfile.mkstemp(prefix="gemdub_result_", suffix=".zip")
+        os.close(fd)
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
             for output in outputs:
                 archive.write(output, os.path.basename(output))
+        if not zipfile.is_zipfile(zip_path) or os.path.getsize(zip_path) < 1024:
+            raise HTTPException(500, "ZIP-и натиҷа дуруст сохта нашуд")
         return FileResponse(
             zip_path, media_type="application/zip",
             filename="GEM_DUB_AI_results.zip",
-            background=BackgroundTask(os.remove, zip_path)
+            background=BackgroundTask(os.remove, zip_path),
         )
     except HTTPException:
         raise
