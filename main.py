@@ -621,3 +621,162 @@ async def render_dubbing(
             os.remove(video_path)
         if work_dir and os.path.exists(work_dir):
             shutil.rmtree(work_dir)
+# =============== GEM DUB AI ADMIN API ===============
+
+class AdminCreditInput(BaseModel):
+    user_id: str = Field(min_length=36, max_length=36)
+    amount: float = Field(gt=0, le=1000000)
+    action: str
+    description: str = Field(min_length=3, max_length=300)
+
+
+def require_admin(authorization):
+    user = auth_user(authorization)
+    admin_email = (os.getenv("ADMIN_EMAIL") or "").strip().lower()
+
+    if not admin_email:
+        raise HTTPException(503, "ADMIN_EMAIL дар Render танзим нашудааст")
+
+    if (user.get("email") or "").strip().lower() != admin_email:
+        raise HTTPException(403, "Дастрасӣ танҳо барои администратор иҷозат аст")
+
+    return user
+
+
+def get_admin_users():
+    url, key = supabase_config()
+    all_users = []
+
+    for page in range(1, 11):
+        try:
+            response = requests.get(
+                f"{url}/auth/v1/admin/users",
+                headers=auth_headers(key),
+                params={"page": page, "per_page": 1000},
+                timeout=45,
+            )
+        except requests.RequestException:
+            raise HTTPException(502, "Рӯйхати муштариён дастрас нест")
+
+        if not response.ok:
+            raise HTTPException(502, "Хатои Supabase: " + response.text[:300])
+
+        payload = response.json()
+        users = payload.get("users", []) if isinstance(payload, dict) else payload
+
+        if not isinstance(users, list):
+            raise HTTPException(502, "Ҷавоби Supabase нодуруст аст")
+
+        all_users.extend(users)
+
+        if len(users) < 1000:
+            break
+
+    return all_users
+
+
+@app.get("/api/admin/me")
+def admin_me(authorization: str = Header(default="")):
+    user = require_admin(authorization)
+    return {"admin": True, "email": user.get("email")}
+
+
+@app.get("/api/admin/users")
+def admin_search_users(q: str = "", authorization: str = Header(default="")):
+    require_admin(authorization)
+
+    query = q.strip().lower()
+    if len(query) < 2:
+        return {"users": []}
+
+    users = [
+        {
+            "id": item.get("id"),
+            "email": item.get("email"),
+            "created_at": item.get("created_at"),
+        }
+        for item in get_admin_users()
+        if query in (item.get("email") or "").lower()
+    ][:25]
+
+    if not users:
+        return {"users": []}
+
+    ids = ",".join(item["id"] for item in users if item.get("id"))
+
+    balances = db_request(
+        "GET",
+        "wallets",
+        params={
+            "select": "user_id,balance",
+            "user_id": f"in.({ids})",
+        },
+    ).json()
+
+    balance_map = {
+        item["user_id"]: item.get("balance", 0)
+        for item in balances
+    }
+
+    for item in users:
+        item["balance"] = balance_map.get(item["id"], 0)
+
+    return {"users": users}
+
+
+@app.get("/api/admin/users/{user_id}/transactions")
+def admin_user_transactions(
+    user_id: str,
+    authorization: str = Header(default=""),
+):
+    require_admin(authorization)
+
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", user_id):
+        raise HTTPException(400, "ID-и муштарӣ нодуруст аст")
+
+    rows = db_request(
+        "GET",
+        "credit_transactions",
+        params={
+            "select": "id,amount,transaction_type,description,created_at",
+            "user_id": f"eq.{user_id}",
+            "order": "created_at.desc",
+            "limit": "50",
+        },
+    ).json()
+
+    return {"transactions": rows}
+
+
+@app.post("/api/admin/credits")
+def admin_change_credits(
+    payload: AdminCreditInput,
+    authorization: str = Header(default=""),
+):
+    require_admin(authorization)
+
+    if payload.action not in ("add", "deduct"):
+        raise HTTPException(400, "Амалиёт нодуруст аст")
+
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", payload.user_id):
+        raise HTTPException(400, "ID-и муштарӣ нодуруст аст")
+
+    amount = payload.amount if payload.action == "add" else -payload.amount
+
+    result = rpc(
+        "gemdub_change_balance",
+        {
+            "p_user_id": payload.user_id,
+            "p_amount": amount,
+            "p_type": "adjustment",
+            "p_description": "Admin: " + payload.description.strip(),
+        },
+    )
+
+    return {
+        "success": True,
+        "balance": result,
+        "amount": amount,
+    }
+
+# =============== END ADMIN API ===============
